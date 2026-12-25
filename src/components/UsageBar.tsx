@@ -1,0 +1,182 @@
+import type { UsageInfo } from "../types";
+import { formatProviderUsageError, formatUsageError } from "../lib/usageError";
+
+interface UsageBarProps {
+  usage?: UsageInfo;
+  loading?: boolean;
+  /** The account is of another provider than Codex. */
+  isProvider?: boolean;
+}
+
+function formatResetTime(resetAt: number | null | undefined): string {
+  if (!resetAt) return "";
+  const now = Math.floor(Date.now() / 1000);
+  const diff = resetAt - now;
+  if (diff <= 0) return "0 秒";
+  if (diff < 60) return `${diff} 秒`;
+  if (diff < 3600) return `${Math.floor(diff / 60)} 分钟`;
+  if (diff < 86_400) {
+    return `${Math.floor(diff / 3600)} 小时 ${Math.floor((diff % 3600) / 60)} 分钟`;
+  }
+  return `${Math.floor(diff / 86_400)} 天 ${Math.floor((diff % 86_400) / 3600)} 小时`;
+}
+
+function formatExactResetTime(resetAt: number | null | undefined): string {
+  if (!resetAt) return "";
+
+  const date = new Date(resetAt * 1000);
+  return new Intl.DateTimeFormat("zh-CN", {
+    month: "long",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  }).format(date);
+}
+
+function formatWindowDuration(minutes: number | null | undefined): string {
+  if (!minutes) return "";
+  if (minutes < 60) return `${minutes} 分钟`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} 小时`;
+  return `${Math.floor(hours / 24)} 天`;
+}
+
+function RateLimitBar({
+  label,
+  explicitLabel,
+  usedPercent,
+  windowMinutes,
+  resetsAt,
+}: {
+  label: string;
+  explicitLabel?: string;
+  usedPercent: number;
+  windowMinutes?: number | null;
+  resetsAt?: number | null;
+}) {
+  // Calculate remaining percentage
+  const remainingPercent = Math.max(0, 100 - usedPercent);
+  
+  // Color based on remaining (green = plenty left, red = almost none left)
+  const colorClass =
+    remainingPercent <= 10
+      ? "bg-red-500"
+      : remainingPercent <= 30
+        ? "bg-amber-500"
+        : "bg-emerald-500";
+
+  const windowLabel = formatWindowDuration(windowMinutes);
+  const resetLabel = formatResetTime(resetsAt);
+  const exactResetLabel = formatExactResetTime(resetsAt);
+
+  return (
+    <div className="space-y-1">
+      <div className="flex justify-between text-xs text-gray-500 dark:text-gray-400">
+        <span>{explicitLabel ?? (windowLabel ? `${windowLabel}限额` : label)}</span>
+        <span>
+          剩余 {remainingPercent.toFixed(0)}%
+          {resetLabel && ` • ${resetLabel}后重置`}
+          {resetLabel && exactResetLabel && ` (${exactResetLabel})`}
+        </span>
+      </div>
+      <div className="h-1.5 bg-gray-100 dark:bg-gray-800 rounded-full overflow-hidden">
+        <div
+          className={`h-full transition-all duration-300 ${colorClass}`}
+          style={{ width: `${Math.min(remainingPercent, 100)}%` }}
+        ></div>
+      </div>
+    </div>
+  );
+}
+
+export function UsageBar({
+  usage,
+  loading,
+  isProvider = false,
+}: UsageBarProps) {
+  if (loading && !usage) {
+    return (
+      <div className="space-y-2">
+        <div className="text-xs text-gray-400 dark:text-gray-500 italic animate-pulse">
+          正在获取用量…
+        </div>
+        <div className="h-1.5 bg-gray-100 dark:bg-gray-800 rounded-full overflow-hidden animate-pulse">
+          <div className="h-full w-2/3 bg-gray-200 dark:bg-gray-700"></div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!usage) {
+    return (
+      <div className="text-xs text-gray-400 dark:text-gray-500 italic py-1 animate-pulse">
+        正在获取用量…
+      </div>
+    );
+  }
+
+  if (usage.error) {
+    const { title, message } = isProvider
+      ? formatProviderUsageError(usage.error)
+      : formatUsageError(usage.error);
+    return (
+      <div className="py-1 text-xs text-gray-500 dark:text-gray-400" role="status">
+        <div className="font-medium text-gray-700 dark:text-gray-300">{title}</div>
+        <div>{message}</div>
+      </div>
+    );
+  }
+
+  const multiWindows = usage.windows && usage.windows.length > 0 ? usage.windows : null;
+  const hasPrimary = usage.primary_used_percent !== null && usage.primary_used_percent !== undefined;
+  const hasSecondary = usage.secondary_used_percent !== null && usage.secondary_used_percent !== undefined;
+
+  if (!multiWindows && !hasPrimary && !hasSecondary) {
+    return (
+      <div className="text-xs text-gray-400 dark:text-gray-500 italic py-1">
+        无速率限制数据
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-2">
+      {multiWindows ? (
+        multiWindows.map((win) => (
+          <RateLimitBar
+            key={win.id}
+            label={win.label}
+            explicitLabel={win.label}
+            usedPercent={win.used_percent}
+            windowMinutes={win.window_minutes}
+            resetsAt={win.resets_at}
+          />
+        ))
+      ) : (
+        <>
+          {hasPrimary && (
+            <RateLimitBar
+              label="5 小时限额"
+              usedPercent={usage.primary_used_percent!}
+              windowMinutes={usage.primary_window_minutes}
+              resetsAt={usage.primary_resets_at}
+            />
+          )}
+          {hasSecondary && (
+            <RateLimitBar
+              label="每周限额"
+              usedPercent={usage.secondary_used_percent!}
+              windowMinutes={usage.secondary_window_minutes}
+              resetsAt={usage.secondary_resets_at}
+            />
+          )}
+        </>
+      )}
+      {usage.credits_balance && (
+        <div className="text-xs text-gray-500 dark:text-gray-400">
+          额度余额：{usage.credits_balance}
+        </div>
+      )}
+    </div>
+  );
+}
